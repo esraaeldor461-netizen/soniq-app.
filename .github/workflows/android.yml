@@ -47,12 +47,35 @@ jobs:
         working-directory: SONIQ-recovery-effects-studio
         run: ./gradlew --no-daemon assembleRelease -PsoniqAbi=arm64-v8a
 
+      - name: Sign ARM64 release APK
+        id: sign
+        run: |
+          unsigned=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*unsigned.apk' -print -quit)
+          test -n "$unsigned" && test -s "$unsigned"
+          signed="${unsigned%-unsigned.apk}.apk"
+          export SONIQ_KEY_PASSWORD
+          SONIQ_KEY_PASSWORD=$(openssl rand -hex 32)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/soniq-release.keystore" \
+            -storepass "$SONIQ_KEY_PASSWORD" -keypass "$SONIQ_KEY_PASSWORD" \
+            -alias soniq -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=SONIQ Release"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/soniq-release.keystore" --ks-key-alias soniq \
+            --ks-pass env:SONIQ_KEY_PASSWORD --key-pass env:SONIQ_KEY_PASSWORD \
+            --out "$signed" "$unsigned"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$signed"
+          echo "path=$signed" >> "$GITHUB_OUTPUT"
+
       - name: Verify generated ARM64 APK
         id: apk
+        env:
+          SIGNED_APK: ${{ steps.sign.outputs.path }}
         run: |
-          apk=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*.apk' -print -quit)
+          apk="$SIGNED_APK"
           test -n "$apk" && test -s "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" >/dev/null
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk"
+          unzip -Z1 "$apk" | grep 'lib/arm64-v8a/' >/dev/null
           size=$(stat -c '%s' "$apk")
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           echo "path=$apk" >> "$GITHUB_OUTPUT"
