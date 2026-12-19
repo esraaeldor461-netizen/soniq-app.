@@ -42,7 +42,10 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease -PsoniqAbi=arm64-v8a
 
       - name: Preserve downloadable APK names
-        run: cp SONIQ-recovery-effects-studio/app/build/outputs/apk/release/app-release.apk SONIQ-arm64-v8a-release.apk
+        run: |
+          apk=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*.apk' | head -1)
+          test -n "$apk"
+          cp "$apk" SONIQ-arm64-v8a-release.apk
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
