@@ -2,11 +2,17 @@ name: Build SONIQ APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a direct APK download on GitHub Releases
+        type: boolean
+        required: false
+        default: false
   push:
     branches: ["main"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -41,17 +47,44 @@ jobs:
         working-directory: SONIQ-recovery-effects-studio
         run: ./gradlew --no-daemon assembleRelease -PsoniqAbi=arm64-v8a
 
-      - name: Preserve downloadable APK names
+      - name: Verify generated ARM64 APK
+        id: apk
         run: |
-          apk=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*.apk' | head -1)
-          test -n "$apk"
-          cp "$apk" SONIQ-arm64-v8a-release.apk
-          zip -9 SONIQ-arm64-v8a-release.zip SONIQ-arm64-v8a-release.apk
-          test "$(stat -c '%s' SONIQ-arm64-v8a-release.zip)" -lt 20000000
+          apk=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*.apk' -print -quit)
+          test -n "$apk" && test -s "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" >/dev/null
+          size=$(stat -c '%s' "$apk")
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+          echo "APK filename: $(basename "$apk")"
+          echo "APK size: ${size} bytes"
+          echo "GitHub Actions run: ${run_url}"
+          {
+            echo "## ARM64 APK"
+            echo
+            echo "- Filename: \`$(basename "$apk")\`"
+            echo "- Size: ${size} bytes"
+            echo "- Run: [${run_url}](${run_url})"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APKs
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SONIQ-apks
+          name: SONIQ-APK
           if-no-files-found: error
-          path: SONIQ-arm64-v8a-release.zip
+          path: ${{ steps.apk.outputs.path }}
+          compression-level: 0
+          retention-days: 90
+
+      - name: Publish direct APK download on GitHub Releases
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="soniq-apk-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" "${{ steps.apk.outputs.path }}" \
+            --title "SONIQ ARM64 APK ${GITHUB_RUN_NUMBER}" \
+            --notes "ARM64 release APK built by GitHub Actions run ${GITHUB_RUN_ID}."
+          asset_url=$(gh release view "$tag" --json assets --jq '.assets[0].url')
+          echo "Direct APK download: ${asset_url}"
+          echo "- Direct APK download: [$(basename '${{ steps.apk.outputs.path }}')](${asset_url})" >> "$GITHUB_STEP_SUMMARY"
