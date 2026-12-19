@@ -12,11 +12,13 @@ on:
     branches: ["main"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -43,25 +45,47 @@ jobs:
         working-directory: SONIQ-recovery-effects-studio
         run: tools/run_host_tests.sh
 
+      - name: Run Android unit tests
+        working-directory: SONIQ-recovery-effects-studio
+        run: ./gradlew --no-daemon testDebugUnitTest
+
       - name: Build arm64-v8a release APK
         working-directory: SONIQ-recovery-effects-studio
         run: ./gradlew --no-daemon assembleRelease -PsoniqAbi=arm64-v8a
 
       - name: Sign ARM64 release APK
         id: sign
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SONIQ_RELEASE_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SONIQ_RELEASE_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SONIQ_RELEASE_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SONIQ_RELEASE_KEY_PASSWORD }}
         run: |
           unsigned=$(find SONIQ-recovery-effects-studio/app/build/outputs/apk/release -type f -name '*unsigned.apk' -print -quit)
           test -n "$unsigned" && test -s "$unsigned"
           signed="${unsigned%-unsigned.apk}.apk"
-          export SONIQ_KEY_PASSWORD
-          SONIQ_KEY_PASSWORD=$(openssl rand -hex 32)
-          keytool -genkeypair -keystore "$RUNNER_TEMP/soniq-release.keystore" \
-            -storepass "$SONIQ_KEY_PASSWORD" -keypass "$SONIQ_KEY_PASSWORD" \
-            -alias soniq -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=SONIQ Release"
+          keystore="$RUNNER_TEMP/soniq-release.keystore"
+          if [[ -n "$SIGNING_KEYSTORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            store_password="$SIGNING_STORE_PASSWORD"
+            key_alias="$SIGNING_KEY_ALIAS"
+            key_password="$SIGNING_KEY_PASSWORD"
+            echo "Signing with the configured persistent release key."
+          else
+            store_password=$(openssl rand -hex 32)
+            key_alias=soniq
+            key_password="$store_password"
+            keytool -genkeypair -keystore "$keystore" \
+              -storepass "$store_password" -keypass "$key_password" \
+              -alias "$key_alias" -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=SONIQ Temporary Build"
+            echo "Signing with a temporary key; this APK cannot update an install signed by another run."
+          fi
+          export SIGNING_STORE_PASSWORD="$store_password"
+          export SIGNING_KEY_PASSWORD="$key_password"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
-            --ks "$RUNNER_TEMP/soniq-release.keystore" --ks-key-alias soniq \
-            --ks-pass env:SONIQ_KEY_PASSWORD --key-pass env:SONIQ_KEY_PASSWORD \
+            --ks "$keystore" --ks-key-alias "$key_alias" \
+            --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD \
             --out "$signed" "$unsigned"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$signed"
           echo "path=$signed" >> "$GITHUB_OUTPUT"
@@ -103,7 +127,15 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SONIQ_RELEASE_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SONIQ_RELEASE_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SONIQ_RELEASE_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SONIQ_RELEASE_KEY_PASSWORD }}
         run: |
+          if [[ -z "$SIGNING_KEYSTORE_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_KEY_ALIAS" || -z "$SIGNING_KEY_PASSWORD" ]]; then
+            echo "A stable signing key is required to publish a Release. Configure SONIQ_RELEASE_KEYSTORE_BASE64, SONIQ_RELEASE_STORE_PASSWORD, SONIQ_RELEASE_KEY_ALIAS, and SONIQ_RELEASE_KEY_PASSWORD." >&2
+            exit 1
+          fi
           tag="soniq-apk-${GITHUB_RUN_NUMBER}"
           gh release create "$tag" "${{ steps.apk.outputs.path }}" \
             --title "SONIQ ARM64 APK ${GITHUB_RUN_NUMBER}" \
